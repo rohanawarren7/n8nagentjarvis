@@ -1,0 +1,177 @@
+{
+  "name": "Dashboard Analytics Generator",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "value": 1
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Hourly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-dashboard",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 480],
+      "webhookId": "dashboard-manual-trigger"
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.notion.com/v1/databases/{{ $env.MASTER_TASK_DB_ID }}/query",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "page_size",
+                  "value": "100"
+                },
+                {
+                  "name": "sorts",
+                  "value": "{{ [{ \"timestamp\": \"created_time\", \"direction\": \"descending\" }] }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "3",
+      "name": "Get All Tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 390],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate comprehensive analytics from tasks\nconst tasksResponse = $input.all()[0].json;\nconst tasks = tasksResponse.results || [];\n\n// Helper function to extract property values\nfunction getPropertyValue(task, propertyName) {\n  const property = task.properties[propertyName];\n  if (!property) return null;\n  \n  switch (property.type) {\n    case 'title':\n      return property.title?.[0]?.plain_text || '';\n    case 'select':\n      return property.select?.name || null;\n    case 'multi_select':\n      return property.multi_select?.map(item => item.name) || [];\n    case 'date':\n      return property.date?.start || null;\n    case 'number':\n      return property.number || null;\n    case 'rich_text':\n      return property.rich_text?.[0]?.plain_text || '';\n    case 'people':\n      return property.people?.map(person => person.name) || [];\n    case 'checkbox':\n      return property.checkbox || false;\n    default:\n      return null;\n  }\n}\n\n// Process tasks and extract data\nconst processedTasks = tasks.map(task => ({\n  id: task.id,\n  title: getPropertyValue(task, 'Name') || getPropertyValue(task, 'Title'),\n  status: getPropertyValue(task, 'Status'),\n  business_area: getPropertyValue(task, 'Business Area'),\n  priority: getPropertyValue(task, 'Priority'),\n  due_date: getPropertyValue(task, 'Due Date'),\n  estimated_hours: getPropertyValue(task, 'Estimated Hours'),\n  assigned_to: getPropertyValue(task, 'Assigned To'),\n  tags: getPropertyValue(task, 'Tags'),\n  created_time: task.created_time,\n  last_edited_time: task.last_edited_time\n}));\n\n// Current date for calculations\nconst today = new Date();\nconst todayStr = today.toISOString().split('T')[0];\n\n// Overall metrics\nconst totalTasks = processedTasks.length;\nconst completedTasks = processedTasks.filter(t => t.status === 'Complete' || t.status === '✅ Complete').length;\nconst inProgressTasks = processedTasks.filter(t => t.status === 'In Progress' || t.status === '🔄 In Progress').length;\nconst todoTasks = processedTasks.filter(t => t.status === 'To Do' || t.status === '📋 Backlog').length;\n\n// Overdue calculations\nconst overdueTasks = processedTasks.filter(t => {\n  if (!t.due_date || t.status === 'Complete' || t.status === '✅ Complete') return false;\n  return new Date(t.due_date) < today;\n});\n\n// Due today\nconst dueTodayTasks = processedTasks.filter(t => {\n  if (!t.due_date || t.status === 'Complete' || t.status === '✅ Complete') return false;\n  return t.due_date === todayStr;\n});\n\n// Business area breakdown\nconst businessAreaStats = {};\nprocessedTasks.forEach(task => {\n  const area = task.business_area || 'Unassigned';\n  if (!businessAreaStats[area]) {\n    businessAreaStats[area] = {\n      total: 0,\n      completed: 0,\n      in_progress: 0,\n      todo: 0,\n      overdue: 0\n    };\n  }\n  \n  businessAreaStats[area].total++;\n  \n  if (task.status === 'Complete' || task.status === '✅ Complete') {\n    businessAreaStats[area].completed++;\n  } else if (task.status === 'In Progress' || task.status === '🔄 In Progress') {\n    businessAreaStats[area].in_progress++;\n  } else {\n    businessAreaStats[area].todo++;\n  }\n  \n  // Check if overdue\n  if (task.due_date && new Date(task.due_date) < today && task.status !== 'Complete' && task.status !== '✅ Complete') {\n    businessAreaStats[area].overdue++;\n  }\n});\n\n// Calculate completion rates\nObject.keys(businessAreaStats).forEach(area => {\n  const stats = businessAreaStats[area];\n  stats.completion_rate = stats.total > 0 ? ((stats.completed / stats.total) * 100).toFixed(1) : 0;\n});\n\n// Priority breakdown\nconst priorityStats = {\n  'Urgent': 0,\n  'High': 0,\n  'Medium': 0,\n  'Low': 0\n};\n\nprocessedTasks.forEach(task => {\n  const priority = task.priority || 'Low';\n  const cleanPriority = priority.replace(/^[🔥⚡📈📝]\\s*/, ''); // Remove emojis\n  if (priorityStats.hasOwnProperty(cleanPriority)) {\n    priorityStats[cleanPriority]++;\n  }\n});\n\n// Recent activity (last 7 days)\nconst sevenDaysAgo = new Date();\nsevenDaysAgo.setDate(today.getDate() - 7);\n\nconst recentTasks = processedTasks.filter(task => \n  new Date(task.created_time) >= sevenDaysAgo\n);\n\nconst recentCompletions = processedTasks.filter(task => {\n  const lastEdited = new Date(task.last_edited_time);\n  return lastEdited >= sevenDaysAgo && (task.status === 'Complete' || task.status === '✅ Complete');\n});\n\n// Productivity metrics\nconst totalEstimatedHours = processedTasks\n  .filter(t => t.estimated_hours)\n  .reduce((sum, t) => sum + t.estimated_hours, 0);\n\nconst completedEstimatedHours = processedTasks\n  .filter(t => t.estimated_hours && (t.status === 'Complete' || t.status === '✅ Complete'))\n  .reduce((sum, t) => sum + t.estimated_hours, 0);\n\n// Generate insights\nconst insights = [];\n\n// Overdue tasks insight\nif (overdueTasks.length > 0) {\n  insights.push({\n    type: 'warning',\n    title: 'Overdue Tasks Alert',\n    message: `You have ${overdueTasks.length} overdue task${overdueTasks.length > 1 ? 's' : ''}`,\n    action: 'Review and reschedule overdue tasks',\n    priority: 'high',\n    tasks: overdueTasks.slice(0, 5).map(t => ({ id: t.id, title: t.title, due_date: t.due_date }))\n  });\n}\n\n// High workload areas\nconst highWorkloadAreas = Object.entries(businessAreaStats)\n  .filter(([area, stats]) => stats.todo + stats.in_progress > 10)\n  .map(([area, stats]) => ({ area, active_tasks: stats.todo + stats.in_progress }));\n\nif (highWorkloadAreas.length > 0) {\n  insights.push({\n    type: 'info',\n    title: 'High Workload Areas',\n    message: `Heavy task load in: ${highWorkloadAreas.map(a => `${a.area} (${a.active_tasks})`).join(', ')}`,\n    action: 'Consider task redistribution or priority adjustment',\n    priority: 'medium'\n  });\n}\n\n// Completion rate insights\nconst lowCompletionAreas = Object.entries(businessAreaStats)\n  .filter(([area, stats]) => stats.total > 5 && parseFloat(stats.completion_rate) < 50)\n  .map(([area, stats]) => ({ area, rate: stats.completion_rate }));\n\nif (lowCompletionAreas.length > 0) {\n  insights.push({\n    type: 'warning',\n    title: 'Low Completion Rates',\n    message: `Areas with low completion: ${lowCompletionAreas.map(a => `${a.area} (${a.rate}%)`).join(', ')}`,\n    action: 'Review task complexity and resource allocation',\n    priority: 'medium'\n  });\n}\n\n// Today's focus\nconst todaysFocus = {\n  due_today: dueTodayTasks.length,\n  high_priority_pending: processedTasks.filter(t => \n    (t.priority === 'Urgent' || t.priority === 'High' || t.priority === '🔥 Urgent' || t.priority === '⚡ High') && \n    t.status !== 'Complete' && t.status !== '✅ Complete'\n  ).length,\n  in_progress: inProgressTasks\n};\n\n// Weekly trends (simplified)\nconst weeklyTrend = {\n  tasks_created_this_week: recentTasks.length,\n  tasks_completed_this_week: recentCompletions.length,\n  average_daily_completions: (recentCompletions.length / 7).toFixed(1)\n};\n\n// Compile final analytics\nconst analytics = {\n  generated_at: new Date().toISOString(),\n  overview: {\n    total_tasks: totalTasks,\n    completed: completedTasks,\n    in_progress: inProgressTasks,\n    todo: todoTasks,\n    overdue: overdueTasks.length,\n    due_today: dueTodayTasks.length,\n    completion_rate: totalTasks > 0 ? ((completedTasks / totalTasks) * 100).toFixed(1) : 0\n  },\n  business_areas: businessAreaStats,\n  priority_distribution: priorityStats,\n  productivity: {\n    total_estimated_hours: totalEstimatedHours,\n    completed_estimated_hours: completedEstimatedHours,\n    hours_completion_rate: totalEstimatedHours > 0 ? ((completedEstimatedHours / totalEstimatedHours) * 100).toFixed(1) : 0\n  },\n  today_focus: todaysFocus,\n  weekly_trends: weeklyTrend,\n  insights: insights,\n  urgent_actions: {\n    overdue_tasks: overdueTasks.slice(0, 10).map(t => ({\n      id: t.id,\n      title: t.title,\n      due_date: t.due_date,\n      business_area: t.business_area,\n      priority: t.priority\n    })),\n    due_today: dueTodayTasks.slice(0, 10).map(t => ({\n      id: t.id,\n      title: t.title,\n      business_area: t.business_area,\n      priority: t.priority\n    }))\n  }\n};\n\nreturn [{ json: analytics }];"
+      },
+      "id": "4",
+      "name": "Generate Analytics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 390]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.notion.com/v1/pages",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "parent",
+                  "value": "={{ { \"database_id\": $env.DASHBOARD_DB_ID } }}"
+                },
+                {
+                  "name": "properties",
+                  "value": "={{ {\n  \"Dashboard Date\": {\n    \"title\": [{\n      \"text\": {\n        \"content\": `Dashboard - ${new Date().toLocaleDateString('en-GB')}`\n      }\n    }]\n  },\n  \"Generated At\": {\n    \"date\": {\n      \"start\": new Date().toISOString()\n    }\n  },\n  \"Total Tasks\": {\n    \"number\": $json.overview.total_tasks\n  },\n  \"Completed Tasks\": {\n    \"number\": $json.overview.completed\n  },\n  \"Overdue Tasks\": {\n    \"number\": $json.overview.overdue\n  },\n  \"Due Today\": {\n    \"number\": $json.overview.due_today\n  },\n  \"Completion Rate\": {\n    \"number\": parseFloat($json.overview.completion_rate)\n  },\n  \"Analytics Summary\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": `📊 DASHBOARD SUMMARY\\n\\n` +\n                   `Total Tasks: ${$json.overview.total_tasks}\\n` +\n                   `✅ Completed: ${$json.overview.completed} (${$json.overview.completion_rate}%)\\n` +\n                   `🔄 In Progress: ${$json.overview.in_progress}\\n` +\n                   `📋 To Do: ${$json.overview.todo}\\n` +\n                   `⚠️ Overdue: ${$json.overview.overdue}\\n` +\n                   `🗓️ Due Today: ${$json.overview.due_today}\\n\\n` +\n                   `BUSINESS AREAS:\\n` +\n                   Object.entries($json.business_areas).map(([area, stats]) => \n                     `• ${area}: ${stats.total} total (${stats.completion_rate}% complete)`\n                   ).join('\\n') +\n                   `\\n\\n🎯 TODAY'S FOCUS:\\n` +\n                   `• Due Today: ${$json.today_focus.due_today}\\n` +\n                   `• High Priority Pending: ${$json.today_focus.high_priority_pending}\\n` +\n                   `• In Progress: ${$json.today_focus.in_progress}\\n\\n` +\n                   `📈 WEEKLY TRENDS:\\n` +\n                   `• Tasks Created: ${$json.weekly_trends.tasks_created_this_week}\\n` +\n                   `• Tasks Completed: ${$json.weekly_trends.tasks_completed_this_week}\\n` +\n                   `• Daily Avg Completions: ${$json.weekly_trends.average_daily_completions}`\n      }\n    }]\n  },\n  \"Key Insights\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.insights.length > 0 ? \n                   $json.insights.map((insight, index) => \n                     `${index + 1}. ${insight.title}\\n${insight.message}\\n💡 Action: ${insight.action}\\n`\n                   ).join('\\n') :\n                   'No specific insights generated for this period.'\n      }\n    }]\n  }\n} }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "5",
+      "name": "Save to Dashboard DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 390],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "={{ $env.WEBHOOK_DASHBOARD_UPDATE_URL }}",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "type",
+                  "value": "dashboard_update"
+                },
+                {
+                  "name": "analytics",
+                  "value": "={{ $('Generate Analytics').first().json }}"
+                },
+                {
+                  "name": "timestamp",
+                  "value": "={{ new Date().toISOString() }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "6",
+      "name": "Send Dashboard Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 390]
+    }
+  ],
+  "pinData": {},\n  \"connections\": {\n    \"Hourly Schedule\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Get All Tasks\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Manual Trigger\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Get All Tasks\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Get All Tasks\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Generate Analytics\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Generate Analytics\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Save to Dashboard DB\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    },\n    \"Save to Dashboard DB\": {\n      \"main\": [\n        [\n          {\n            \"node\": \"Send Dashboard Update\",\n            \"type\": \"main\",\n            \"index\": 0\n          }\n        ]\n      ]\n    }\n  },\n  \"active\": false,\n  \"settings\": {\n    \"executionOrder\": \"v1\"\n  },\n  \"versionId\": \"1\",\n  \"meta\": {\n    \"templateCredsSetupCompleted\": true\n  },\n  \"id\": \"3\",\n  \"tags\": []\n}

@@ -1,0 +1,191 @@
+{
+  "name": "Voice Task Processor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-task",
+        "options": {}
+      },
+      "id": "1",
+      "name": "Voice Input Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "voice-task-processor"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process voice input and extract structured data\nconst inputData = $input.all()[0].json;\n\n// Extract voice transcription\nlet voiceText = '';\nif (inputData.transcription) {\n  voiceText = inputData.transcription;\n} else if (inputData.text) {\n  voiceText = inputData.text;\n} else if (inputData.body && inputData.body.transcription) {\n  voiceText = inputData.body.transcription;\n} else {\n  throw new Error('No voice transcription found in input');\n}\n\n// Clean and prepare the text\nvoiceText = voiceText.trim();\n\n// Basic intent detection\nconst intents = {\n  create_task: /create task|add task|new task|remind me to|need to do/i,\n  update_task: /update task|mark as|change status|complete task/i,\n  query_tasks: /what tasks|show me tasks|list tasks|task status/i,\n  schedule_call: /call|phone|ring|contact/i,\n  schedule_meeting: /meeting|appointment|schedule/i\n};\n\nlet detectedIntent = 'create_task'; // default\nfor (const [intent, pattern] of Object.entries(intents)) {\n  if (pattern.test(voiceText)) {\n    detectedIntent = intent;\n    break;\n  }\n}\n\n// Extract entities\nconst entities = {\n  business_area: extractBusinessArea(voiceText),\n  priority: extractPriority(voiceText),\n  due_date: extractDueDate(voiceText),\n  person: extractPerson(voiceText),\n  location: extractLocation(voiceText),\n  contact: extractContact(voiceText),\n  estimated_time: extractEstimatedTime(voiceText)\n};\n\n// Create structured output\nconst result = {\n  original_text: voiceText,\n  intent: detectedIntent,\n  entities: entities,\n  timestamp: new Date().toISOString(),\n  confidence: calculateConfidence(voiceText, detectedIntent, entities)\n};\n\n// Helper functions\nfunction extractBusinessArea(text) {\n  const businessPatterns = {\n    'Properties': /property|house|flat|tenant|rent|BTL|buy to let/i,\n    'Construction': /construction|building|renovation|project|derby|scunthorpe|kettering/i,\n    'Finance': /finance|financial|money|budget|cash flow|invoice|payment/i,\n    'Strategic': /strategic|planning|goal|objective|quarterly|annual/i,\n    'Personal': /personal|private|family/i\n  };\n  \n  for (const [area, pattern] of Object.entries(businessPatterns)) {\n    if (pattern.test(text)) {\n      return area;\n    }\n  }\n  return 'General';\n}\n\nfunction extractPriority(text) {\n  const lowerText = text.toLowerCase();\n  if (lowerText.includes('urgent') || lowerText.includes('asap') || lowerText.includes('critical')) {\n    return 'Urgent';\n  } else if (lowerText.includes('high') || lowerText.includes('important')) {\n    return 'High';\n  } else if (lowerText.includes('medium')) {\n    return 'Medium';\n  }\n  return 'Low';\n}\n\nfunction extractDueDate(text) {\n  const datePatterns = {\n    today: /today|this morning|this afternoon|this evening/i,\n    tomorrow: /tomorrow|tom/i,\n    this_week: /this week|by friday|end of week/i,\n    next_week: /next week|following week/i,\n    monday: /monday|mon/i,\n    tuesday: /tuesday|tue/i,\n    wednesday: /wednesday|wed/i,\n    thursday: /thursday|thu/i,\n    friday: /friday|fri/i,\n    saturday: /saturday|sat/i,\n    sunday: /sunday|sun/i\n  };\n  \n  for (const [period, pattern] of Object.entries(datePatterns)) {\n    if (pattern.test(text)) {\n      return calculateDate(period);\n    }\n  }\n  \n  // Try to extract specific dates\n  const specificDate = text.match(/\\b\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4}\\b/);\n  if (specificDate) {\n    try {\n      return new Date(specificDate[0]).toISOString().split('T')[0];\n    } catch (e) {\n      return null;\n    }\n  }\n  \n  return null;\n}\n\nfunction calculateDate(period) {\n  const today = new Date();\n  const currentDay = today.getDay(); // 0 = Sunday, 1 = Monday, etc.\n  \n  switch (period) {\n    case 'today':\n      return today.toISOString().split('T')[0];\n    case 'tomorrow':\n      const tomorrow = new Date(today);\n      tomorrow.setDate(today.getDate() + 1);\n      return tomorrow.toISOString().split('T')[0];\n    case 'this_week':\n      const friday = new Date(today);\n      const daysUntilFriday = 5 - currentDay;\n      friday.setDate(today.getDate() + (daysUntilFriday > 0 ? daysUntilFriday : 0));\n      return friday.toISOString().split('T')[0];\n    case 'monday':\n    case 'tuesday':\n    case 'wednesday':\n    case 'thursday':\n    case 'friday':\n    case 'saturday':\n    case 'sunday':\n      const dayMap = { monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 0 };\n      const targetDay = dayMap[period];\n      let daysUntilTarget = targetDay - currentDay;\n      if (daysUntilTarget <= 0) daysUntilTarget += 7;\n      \n      const targetDate = new Date(today);\n      targetDate.setDate(today.getDate() + daysUntilTarget);\n      return targetDate.toISOString().split('T')[0];\n    default:\n      return null;\n  }\n}\n\nfunction extractPerson(text) {\n  // Common names and roles in your business\n  const personPatterns = [\n    /john|jon/i,\n    /mike|michael/i,\n    /architect/i,\n    /contractor/i,\n    /tenant/i,\n    /solicitor/i,\n    /agent/i\n  ];\n  \n  for (const pattern of personPatterns) {\n    const match = text.match(pattern);\n    if (match) {\n      return match[0];\n    }\n  }\n  return null;\n}\n\nfunction extractLocation(text) {\n  // Property locations\n  const locationPatterns = [\n    /derby|radford street/i,\n    /scunthorpe|canterbury close/i,\n    /kettering|the leys/i,\n    /liverpool|gilroy road/i,\n    /\\b\\d+\\s+[a-zA-Z\\s]+(?:road|street|avenue|close|drive|lane)\\b/i\n  ];\n  \n  for (const pattern of locationPatterns) {\n    const match = text.match(pattern);\n    if (match) {\n      return match[0];\n    }\n  }\n  return null;\n}\n\nfunction extractContact(text) {\n  const contactPatterns = [\n    /\\b\\d{11}\\b/, // UK mobile number\n    /\\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\\b/ // Email\n  ];\n  \n  for (const pattern of contactPatterns) {\n    const match = text.match(pattern);\n    if (match) {\n      return match[0];\n    }\n  }\n  return null;\n}\n\nfunction extractEstimatedTime(text) {\n  const timePattern = /(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?|h|minutes?|mins?|m)\\b/i;\n  const match = text.match(timePattern);\n  if (match) {\n    const value = parseFloat(match[1]);\n    const unit = match[0].toLowerCase();\n    \n    if (unit.includes('min')) {\n      return value / 60; // Convert to hours\n    }\n    return value;\n  }\n  return null;\n}\n\nfunction calculateConfidence(text, intent, entities) {\n  let confidence = 0.5; // Base confidence\n  \n  // Boost confidence based on detected entities\n  if (entities.business_area !== 'General') confidence += 0.1;\n  if (entities.priority !== 'Low') confidence += 0.1;\n  if (entities.due_date) confidence += 0.1;\n  if (entities.person) confidence += 0.1;\n  if (entities.location) confidence += 0.1;\n  \n  // Text quality indicators\n  if (text.split(' ').length > 5) confidence += 0.1;\n  if (text.includes('please') || text.includes('need to')) confidence += 0.05;\n  \n  return Math.min(confidence, 1.0);\n}\n\nreturn [{ json: result }];"
+      },
+      "id": "2",
+      "name": "Parse Voice Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "create_task",
+              "leftValue": "={{ $json.intent }}",
+              "rightValue": "create_task",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3",
+      "name": "Route by Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.notion.com/v1/pages",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "parent",
+                  "value": "={{ { \"database_id\": $env.MASTER_TASK_DB_ID } }}"
+                },
+                {
+                  "name": "properties",
+                  "value": "={{ {\n  \"Name\": {\n    \"title\": [{\n      \"text\": {\n        \"content\": $json.original_text\n      }\n    }]\n  },\n  \"Status\": {\n    \"select\": {\n      \"name\": \"To Do\"\n    }\n  },\n  \"Business Area\": {\n    \"select\": {\n      \"name\": $json.entities.business_area\n    }\n  },\n  \"Priority\": {\n    \"select\": {\n      \"name\": $json.entities.priority\n    }\n  },\n  \"Due Date\": $json.entities.due_date ? {\n    \"date\": {\n      \"start\": $json.entities.due_date\n    }\n  } : null,\n  \"Estimated Hours\": $json.entities.estimated_time ? {\n    \"number\": $json.entities.estimated_time\n  } : null,\n  \"Location\": $json.entities.location ? {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.entities.location\n      }\n    }]\n  } : null,\n  \"Contact Info\": $json.entities.contact ? {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.entities.contact\n      }\n    }]\n  } : null,\n  \"Voice Notes\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": `Voice Input: ${$json.original_text}\\n\\nProcessed: ${$json.timestamp}\\nConfidence: ${($json.confidence * 100).toFixed(1)}%`\n      }\n    }]\n  },\n  \"Assigned To\": $json.entities.person ? {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.entities.person\n      }\n    }]\n  } : null\n} }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "4",
+      "name": "Create Task from Voice",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"success\": true,\n  \"message\": \"Task created successfully from voice input\",\n  \"task_id\": $json.id,\n  \"task_title\": $('Parse Voice Input').first().json.original_text.substring(0, 50) + '...',\n  \"business_area\": $('Parse Voice Input').first().json.entities.business_area,\n  \"priority\": $('Parse Voice Input').first().json.entities.priority,\n  \"due_date\": $('Parse Voice Input').first().json.entities.due_date,\n  \"confidence\": $('Parse Voice Input').first().json.confidence\n} }}",
+        "options": {}
+      },
+      "id": "5",
+      "name": "Return Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"success\": false,\n  \"message\": \"Intent not supported yet: \" + $('Parse Voice Input').first().json.intent,\n  \"supported_intents\": [\"create_task\"],\n  \"original_text\": $('Parse Voice Input').first().json.original_text\n} }}",
+        "options": {}
+      },
+      "id": "6",
+      "name": "Return Not Supported",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [900, 400]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Voice Input Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Voice Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Voice Input": {
+      "main": [
+        [
+          {
+            "node": "Route by Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Intent": {
+      "main": [
+        [
+          {
+            "node": "Create Task from Voice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Not Supported",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Task from Voice": {
+      "main": [
+        [
+          {
+            "node": "Return Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "2",
+  "tags": []
+}

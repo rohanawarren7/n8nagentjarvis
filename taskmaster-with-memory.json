@@ -1,0 +1,268 @@
+{
+  "name": "TaskMaster with Memory Integration",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "taskmaster",
+        "options": {}
+      },
+      "id": "1",
+      "name": "TaskMaster Input",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "taskmaster-input"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT context_data, metadata FROM chat_memory WHERE session_id = 'business_context' ORDER BY created_at DESC LIMIT 10;",
+        "options": {}
+      },
+      "id": "2",
+      "name": "Load Business Context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres_memory",
+          "name": "Postgres Memory DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Load TaskMaster system message and prepare context\nconst fs = require('fs');\nconst path = require('path');\n\n// Load TaskMaster system message\nlet systemMessage = '';\ntry {\n  systemMessage = fs.readFileSync('/home/user/agent-system-messages/taskmaster-system-message.txt', 'utf8');\n} catch (error) {\n  systemMessage = `You are TaskMaster, a specialized AI agent for comprehensive task lifecycle management in a UK-based multi-business portfolio including property management, construction projects, and strategic planning.`;\n}\n\n// Get input data\nconst inputData = $input.first().json;\nconst userInput = inputData.text || inputData.transcription || inputData.message || '';\n\n// Get memory context\nconst memoryData = $input.last().json || [];\nconst recentContext = memoryData.slice(0, 5).map(row => row.context_data).join('\\n');\n\n// Extract business area from input\nfunction detectBusinessArea(input) {\n  const lowerInput = input.toLowerCase();\n  if (lowerInput.includes('property') || lowerInput.includes('tenant') || lowerInput.includes('rent') || \n      lowerInput.includes('derby') || lowerInput.includes('scunthorpe') || lowerInput.includes('kettering') || lowerInput.includes('liverpool')) {\n    return 'Properties';\n  }\n  if (lowerInput.includes('construction') || lowerInput.includes('renovation') || lowerInput.includes('building') || \n      lowerInput.includes('contractor') || lowerInput.includes('planning')) {\n    return 'Construction';\n  }\n  if (lowerInput.includes('financial') || lowerInput.includes('budget') || lowerInput.includes('payment') || \n      lowerInput.includes('tax') || lowerInput.includes('invoice')) {\n    return 'Finance';\n  }\n  if (lowerInput.includes('strategic') || lowerInput.includes('planning') || lowerInput.includes('goal') || \n      lowerInput.includes('quarterly') || lowerInput.includes('annual')) {\n    return 'Strategic';\n  }\n  return 'General';\n}\n\n// Prepare context for AI\nconst contextPrompt = `\nRECENT BUSINESS CONTEXT:\n${recentContext}\n\nCURRENT REQUEST:\n${userInput}\n\nDETECTED BUSINESS AREA: ${detectBusinessArea(userInput)}\n\nPlease analyze this request and create a structured task response including:\n1. Task title and description\n2. Business area classification\n3. Priority level (Urgent/High/Medium/Low)\n4. Estimated timeline and due date\n5. Required resources and dependencies\n6. Next actions and follow-up steps\n7. Stakeholders to notify\n`;\n\nreturn [{\n  json: {\n    system_message: systemMessage,\n    user_prompt: contextPrompt,\n    original_input: userInput,\n    business_area: detectBusinessArea(userInput),\n    timestamp: new Date().toISOString(),\n    session_id: inputData.session_id || 'default_session'\n  }\n}];"
+      },
+      "id": "3",
+      "name": "Prepare TaskMaster Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "operation": "message",
+        "model": "gpt-4",
+        "options": {
+          "systemMessage": "={{ $json.system_message }}",
+          "temperature": 0.3,
+          "maxTokens": 1500
+        },
+        "prompt": "={{ $json.user_prompt }}"
+      },
+      "id": "4",
+      "name": "TaskMaster AI",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.3,
+      "position": [900, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai_taskmaster",
+          "name": "OpenAI TaskMaster"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse TaskMaster response and structure task data\nconst aiResponse = $input.all()[0].json.message.content;\nconst originalData = $('Prepare TaskMaster Context').first().json;\n\n// Extract structured information from AI response\nfunction extractTaskInfo(response) {\n  const lines = response.split('\\n');\n  const taskInfo = {\n    title: '',\n    description: response,\n    business_area: originalData.business_area,\n    priority: 'Medium',\n    due_date: null,\n    estimated_hours: null,\n    stakeholders: [],\n    next_actions: [],\n    dependencies: []\n  };\n  \n  // Extract title (look for patterns like \"Task: \" or first meaningful line)\n  const titleMatch = response.match(/(?:Task|Title|Name):\\s*(.+)/i);\n  if (titleMatch) {\n    taskInfo.title = titleMatch[1].trim();\n  } else {\n    // Use first sentence as title\n    const firstSentence = response.split('.')[0];\n    taskInfo.title = firstSentence.length > 100 ? firstSentence.substring(0, 97) + '...' : firstSentence;\n  }\n  \n  // Extract priority\n  const priorityMatch = response.match(/(?:Priority|Urgency):\\s*(Urgent|High|Medium|Low)/i);\n  if (priorityMatch) {\n    taskInfo.priority = priorityMatch[1];\n  }\n  \n  // Extract due date mentions\n  const datePatterns = [\n    /(?:due|deadline|by)\\s+(today|tomorrow|this week|next week|\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4})/i,\n    /(today|tomorrow|this week|next week)/i\n  ];\n  \n  for (const pattern of datePatterns) {\n    const match = response.match(pattern);\n    if (match) {\n      taskInfo.due_date = calculateDueDate(match[1]);\n      break;\n    }\n  }\n  \n  // Extract estimated time\n  const timeMatch = response.match(/(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?)/i);\n  if (timeMatch) {\n    taskInfo.estimated_hours = parseFloat(timeMatch[1]);\n  }\n  \n  // Extract stakeholders\n  const stakeholderMatches = response.match(/(?:notify|contact|inform)\\s+([^\\n.]+)/gi);\n  if (stakeholderMatches) {\n    taskInfo.stakeholders = stakeholderMatches.map(match => match.replace(/(?:notify|contact|inform)\\s+/i, '').trim());\n  }\n  \n  return taskInfo;\n}\n\nfunction calculateDueDate(dateString) {\n  const today = new Date();\n  const lowerDate = dateString.toLowerCase();\n  \n  if (lowerDate === 'today') {\n    return today.toISOString().split('T')[0];\n  } else if (lowerDate === 'tomorrow') {\n    const tomorrow = new Date(today);\n    tomorrow.setDate(today.getDate() + 1);\n    return tomorrow.toISOString().split('T')[0];\n  } else if (lowerDate === 'this week') {\n    const friday = new Date(today);\n    const daysUntilFriday = 5 - today.getDay();\n    friday.setDate(today.getDate() + Math.max(0, daysUntilFriday));\n    return friday.toISOString().split('T')[0];\n  } else if (lowerDate === 'next week') {\n    const nextWeek = new Date(today);\n    nextWeek.setDate(today.getDate() + 7);\n    return nextWeek.toISOString().split('T')[0];\n  }\n  \n  // Try to parse specific date\n  try {\n    const parsedDate = new Date(dateString);\n    if (!isNaN(parsedDate.getTime())) {\n      return parsedDate.toISOString().split('T')[0];\n    }\n  } catch (e) {\n    // Ignore parsing errors\n  }\n  \n  return null;\n}\n\nconst taskData = extractTaskInfo(aiResponse);\n\nreturn [{\n  json: {\n    ...taskData,\n    ai_response: aiResponse,\n    session_id: originalData.session_id,\n    original_input: originalData.original_input,\n    created_at: new Date().toISOString(),\n    task_id: `task_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`\n  }\n}];"
+      },
+      "id": "5",
+      "name": "Structure Task Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO chat_memory (session_id, context_data, metadata, created_at) VALUES ($1, $2, $3, NOW());",
+        "options": {
+          "queryParameters": {
+            "parameters": [
+              {
+                "name": "session_id",
+                "value": "={{ $json.session_id }}"
+              },
+              {
+                "name": "context_data", 
+                "value": "=TaskMaster Created: {{ $json.title }} | Business Area: {{ $json.business_area }} | Priority: {{ $json.priority }} | Input: {{ $json.original_input }}"
+              },
+              {
+                "name": "metadata",
+                "value": "={{ JSON.stringify({type: 'task_creation', task_id: $json.task_id, business_area: $json.business_area, priority: $json.priority}) }}"
+              }
+            ]
+          }
+        }
+      },
+      "id": "6",
+      "name": "Save to Memory",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1340, 200],
+      "credentials": {
+        "postgres": {
+          "id": "postgres_memory",
+          "name": "Postgres Memory DB"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.notion.com/v1/pages",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "parent",
+                  "value": "={{ { \"database_id\": $env.MASTER_TASK_DB_ID } }}"
+                },
+                {
+                  "name": "properties",
+                  "value": "={{ {\n  \"Name\": {\n    \"title\": [{\n      \"text\": {\n        \"content\": $json.title\n      }\n    }]\n  },\n  \"Status\": {\n    \"select\": {\n      \"name\": \"📋 Backlog\"\n    }\n  },\n  \"Business Area\": {\n    \"select\": {\n      \"name\": $json.business_area === 'Construction' ? '🏗️ Construction' : \n               $json.business_area === 'Properties' ? '🏠 Properties' :\n               $json.business_area === 'Finance' ? '💰 Finance' :\n               $json.business_area === 'Strategic' ? '📊 Strategic' : '👤 Personal'\n    }\n  },\n  \"Priority\": {\n    \"select\": {\n      \"name\": $json.priority === 'Urgent' ? '🔥 Urgent' :\n               $json.priority === 'High' ? '⚡ High' :\n               $json.priority === 'Medium' ? '📈 Medium' : '📝 Low'\n    }\n  },\n  \"Due Date\": $json.due_date ? {\n    \"date\": {\n      \"start\": $json.due_date\n    }\n  } : null,\n  \"Estimated Hours\": $json.estimated_hours ? {\n    \"number\": $json.estimated_hours\n  } : null,\n  \"Context\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.ai_response\n      }\n    }]\n  },\n  \"Voice Notes\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": `Original Input: ${$json.original_input}\\n\\nProcessed by TaskMaster AI at ${$json.created_at}\\n\\nTask ID: ${$json.task_id}`\n      }\n    }]\n  },\n  \"Task ID\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.task_id\n      }\n    }]\n  }\n} }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "7",
+      "name": "Create Notion Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 400],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"success\": true,\n  \"message\": \"Task created successfully by TaskMaster\",\n  \"task\": {\n    \"id\": $json.task_id,\n    \"title\": $('Structure Task Data').first().json.title,\n    \"business_area\": $('Structure Task Data').first().json.business_area,\n    \"priority\": $('Structure Task Data').first().json.priority,\n    \"due_date\": $('Structure Task Data').first().json.due_date,\n    \"notion_id\": $json.id\n  },\n  \"ai_analysis\": $('Structure Task Data').first().json.ai_response,\n  \"next_steps\": \"Task has been created in Notion and saved to memory. Check your Master Tasks database.\"\n} }}",
+        "options": {}
+      },
+      "id": "8",
+      "name": "Return Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "TaskMaster Input": {
+      "main": [
+        [
+          {
+            "node": "Load Business Context",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare TaskMaster Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Business Context": {
+      "main": [
+        [
+          {
+            "node": "Prepare TaskMaster Context",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Prepare TaskMaster Context": {
+      "main": [
+        [
+          {
+            "node": "TaskMaster AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TaskMaster AI": {
+      "main": [
+        [
+          {
+            "node": "Structure Task Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structure Task Data": {
+      "main": [
+        [
+          {
+            "node": "Save to Memory",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create Notion Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Memory": {
+      "main": [
+        [
+          {
+            "node": "Return Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Notion Task": {
+      "main": [
+        [
+          {
+            "node": "Return Response",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "id": "taskmaster-memory"
+}

@@ -1,0 +1,236 @@
+{
+  "name": "Task Aggregator",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "value": 15
+            }
+          ]
+        }
+      },
+      "id": "1",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "business_pages",
+              "value": "{{ JSON.stringify([\"100273e1-f1cc-8019-be03-de43f53662a2\", \"279273e1-f1cc-8043-976d-d66a815909c9\", \"2290c8ab-78ae-4a7b-a70b-590bd8181471\"]) }}"
+            },
+            {
+              "name": "task_keywords",
+              "value": "{{ JSON.stringify([\"TODO\", \"TASK\", \"ACTION\", \"FOLLOW UP\", \"DEADLINE\", \"CALL\", \"EMAIL\", \"MEETING\"]) }}"
+            }
+          ]
+        }
+      },
+      "id": "2",
+      "name": "Set Variables",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "business_pages_array",
+              "name": "business_pages_array",
+              "value": "={{ JSON.parse($json.business_pages) }}",
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "id": "3",
+      "name": "Parse Business Pages",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "4",
+      "name": "Loop Over Pages",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "GET",
+        "url": "=https://api.notion.com/v1/blocks/{{ $json.business_pages_array[$index] }}/children",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              }
+            ]
+          }
+        }
+      },
+      "id": "5",
+      "name": "Get Notion Page Content",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract tasks from Notion blocks\nconst blocks = $input.all();\nconst tasks = [];\nconst taskKeywords = JSON.parse($node[\"Set Variables\"].json.task_keywords);\n\n// Business area mapping\nconst businessMap = {\n  \"100273e1-f1cc-8019-be03-de43f53662a2\": \"Properties\",\n  \"279273e1-f1cc-8043-976d-d66a815909c9\": \"Construction\", \n  \"2290c8ab-78ae-4a7b-a70b-590bd8181471\": \"Strategic Planning\"\n};\n\nblocks.forEach(response => {\n  const pageData = response.json;\n  const pageBlocks = pageData.results || [];\n  \n  pageBlocks.forEach(block => {\n    let taskContent = '';\n    let isTask = false;\n    \n    // Check different block types for tasks\n    if (block.type === 'to_do') {\n      taskContent = extractRichText(block.to_do.rich_text);\n      isTask = true;\n    } else if (block.type === 'paragraph') {\n      taskContent = extractRichText(block.paragraph.rich_text);\n      isTask = containsTaskKeywords(taskContent, taskKeywords);\n    } else if (block.type === 'bulleted_list_item') {\n      taskContent = extractRichText(block.bulleted_list_item.rich_text);\n      isTask = containsTaskKeywords(taskContent, taskKeywords);\n    }\n    \n    if (isTask && taskContent.trim()) {\n      const pageId = getCurrentPageId(response);\n      \n      tasks.push({\n        id: block.id,\n        content: taskContent,\n        checked: block.to_do?.checked || false,\n        source_page: pageId,\n        business_area: businessMap[pageId] || \"General\",\n        created_time: block.created_time,\n        priority: extractPriority(taskContent),\n        due_date: extractDueDate(taskContent),\n        estimated_hours: extractEstimatedHours(taskContent),\n        location: extractLocation(taskContent),\n        contact_info: extractContactInfo(taskContent),\n        tags: extractTags(taskContent, taskKeywords)\n      });\n    }\n  });\n});\n\n// Helper functions\nfunction extractRichText(richTextArray) {\n  if (!richTextArray || !Array.isArray(richTextArray)) return '';\n  return richTextArray.map(item => item.plain_text || '').join('');\n}\n\nfunction containsTaskKeywords(text, keywords) {\n  const upperText = text.toUpperCase();\n  return keywords.some(keyword => upperText.includes(keyword.toUpperCase()));\n}\n\nfunction getCurrentPageId(response) {\n  // Extract page ID from the request context\n  const businessPages = JSON.parse($node[\"Set Variables\"].json.business_pages);\n  const currentIndex = $itemIndex;\n  return businessPages[currentIndex];\n}\n\nfunction extractPriority(text) {\n  const lowerText = text.toLowerCase();\n  if (lowerText.includes('urgent') || lowerText.includes('asap') || lowerText.includes('critical')) {\n    return 'Urgent';\n  } else if (lowerText.includes('high') || lowerText.includes('important')) {\n    return 'High';\n  } else if (lowerText.includes('medium')) {\n    return 'Medium';\n  }\n  return 'Low';\n}\n\nfunction extractDueDate(text) {\n  // Match various date formats\n  const datePatterns = [\n    /\\b(today|tomorrow)\\b/i,\n    /\\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b/i,\n    /\\b\\d{1,2}[\/\\-]\\d{1,2}[\/\\-]\\d{2,4}\\b/,\n    /\\b\\d{4}[\/\\-]\\d{1,2}[\/\\-]\\d{1,2}\\b/\n  ];\n  \n  for (const pattern of datePatterns) {\n    const match = text.match(pattern);\n    if (match) {\n      const dateStr = match[0].toLowerCase();\n      \n      if (dateStr === 'today') {\n        return new Date().toISOString().split('T')[0];\n      } else if (dateStr === 'tomorrow') {\n        const tomorrow = new Date();\n        tomorrow.setDate(tomorrow.getDate() + 1);\n        return tomorrow.toISOString().split('T')[0];\n      } else if (['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'].includes(dateStr)) {\n        return getNextWeekday(dateStr);\n      } else {\n        try {\n          return new Date(match[0]).toISOString().split('T')[0];\n        } catch (e) {\n          return null;\n        }\n      }\n    }\n  }\n  return null;\n}\n\nfunction getNextWeekday(dayName) {\n  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];\n  const targetDay = days.indexOf(dayName.toLowerCase());\n  const today = new Date();\n  const currentDay = today.getDay();\n  \n  let daysUntilTarget = targetDay - currentDay;\n  if (daysUntilTarget <= 0) {\n    daysUntilTarget += 7; // Next week\n  }\n  \n  const targetDate = new Date(today);\n  targetDate.setDate(today.getDate() + daysUntilTarget);\n  return targetDate.toISOString().split('T')[0];\n}\n\nfunction extractEstimatedHours(text) {\n  const hourPattern = /(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?|h)\\b/i;\n  const match = text.match(hourPattern);\n  return match ? parseFloat(match[1]) : null;\n}\n\nfunction extractLocation(text) {\n  // Look for property addresses or location indicators\n  const locationPatterns = [\n    /\\b\\d+\\s+[A-Za-z\\s]+(?:road|street|avenue|close|drive|lane)\\b/i,\n    /\\b[A-Z]{1,2}\\d{1,2}\\s*\\d[A-Z]{2}\\b/, // UK postcode\n    /\\bat\\s+([A-Za-z\\s]+)/i\n  ];\n  \n  for (const pattern of locationPatterns) {\n    const match = text.match(pattern);\n    if (match) {\n      return match[0].trim();\n    }\n  }\n  return null;\n}\n\nfunction extractContactInfo(text) {\n  const contactPatterns = [\n    /\\b[A-Za-z\\s]+(?=\\s+on\\s+mobile|\\s+phone|\\s+email)/i,\n    /\\b\\d{11}\\b/, // UK phone number\n    /\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Z|a-z]{2,}\\b/\n  ];\n  \n  const contacts = [];\n  contactPatterns.forEach(pattern => {\n    const matches = text.match(pattern);\n    if (matches) {\n      contacts.push(...matches);\n    }\n  });\n  \n  return contacts.length > 0 ? contacts.join(', ') : null;\n}\n\nfunction extractTags(text, keywords) {\n  const tags = [];\n  const lowerText = text.toLowerCase();\n  \n  // Map keywords to tags\n  const tagMap = {\n    'call': 'Call Required',\n    'phone': 'Call Required',\n    'email': 'Email',\n    'meeting': 'Meeting',\n    'maintenance': 'Maintenance',\n    'repair': 'Maintenance',\n    'urgent': 'Urgent',\n    'travel': 'Travel',\n    'visit': 'Travel'\n  };\n  \n  Object.keys(tagMap).forEach(keyword => {\n    if (lowerText.includes(keyword)) {\n      tags.push(tagMap[keyword]);\n    }\n  });\n  \n  return [...new Set(tags)]; // Remove duplicates\n}\n\nreturn tasks.map(task => ({ json: task }));"
+      },
+      "id": "6",
+      "name": "Extract Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "authentication": "headerAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.notion.com/v1/pages",
+        "options": {
+          "headers": {
+            "entries": [
+              {
+                "name": "Notion-Version",
+                "value": "2022-06-28"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          },
+          "body": {
+            "bodyFields": {
+              "entries": [
+                {
+                  "name": "parent",
+                  "value": "={{ { \"database_id\": $env.MASTER_TASK_DB_ID } }}"
+                },
+                {
+                  "name": "properties",
+                  "value": "={{ {\n  \"Name\": {\n    \"title\": [{\n      \"text\": {\n        \"content\": $json.content\n      }\n    }]\n  },\n  \"Status\": {\n    \"select\": {\n      \"name\": $json.checked ? \"Complete\" : \"To Do\"\n    }\n  },\n  \"Business Area\": {\n    \"select\": {\n      \"name\": $json.business_area\n    }\n  },\n  \"Priority\": {\n    \"select\": {\n      \"name\": $json.priority\n    }\n  },\n  \"Due Date\": $json.due_date ? {\n    \"date\": {\n      \"start\": $json.due_date\n    }\n  } : null,\n  \"Estimated Hours\": $json.estimated_hours ? {\n    \"number\": $json.estimated_hours\n  } : null,\n  \"Location\": $json.location ? {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.location\n      }\n    }]\n  } : null,\n  \"Contact Info\": $json.contact_info ? {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": $json.contact_info\n      }\n    }]\n  } : null,\n  \"Voice Notes\": {\n    \"rich_text\": [{\n      \"text\": {\n        \"content\": `Auto-extracted from: ${$json.source_page} at ${new Date().toISOString()}`\n      }\n    }]\n  },\n  \"Tags\": {\n    \"multi_select\": $json.tags.map(tag => ({ \"name\": tag }))\n  }\n} }}"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "id": "7",
+      "name": "Create Master Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "notion_api_auth",
+          "name": "Notion API Auth"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Variables",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Variables": {
+      "main": [
+        [
+          {
+            "node": "Parse Business Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Business Pages": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Pages": {
+      "main": [
+        [
+          {
+            "node": "Get Notion Page Content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Notion Page Content": {
+      "main": [
+        [
+          {
+            "node": "Extract Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Tasks": {
+      "main": [
+        [
+          {
+            "node": "Create Master Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "1",
+  "tags": []
+}
